@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>AR Architectural Photo Player</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+        "mindar-image-three": "https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-three.prod.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- Full-Screen Camera AR Container -->
+  <div id="ar-container"></div>
+
+  <!-- Hidden Video Element used as AR Texture -->
+  <video
+    id="ar-video"
+    src="./assets/video.mp4"
+    loop
+    muted
+    playsinline
+    webkit-playsinline
+    preload="auto"
+    crossorigin="anonymous"
+  ></video>
+
+  <!-- Minimal Floating Status Pill -->
+  <div id="status-pill" class="status-pill">
+    <span class="dot" id="status-dot"></span>
+    <span id="status-label">Mempersiapkan kamera AR...</span>
+  </div>
+
+  <!-- Minimal Floating Action Buttons (Mute & Flip Camera) -->
+  <div class="floating-controls">
+    <button id="btn-mute" class="circle-btn" title="Suara Video" aria-label="Toggle Suara">🔇</button>
+    <button id="btn-flip" class="circle-btn" title="Ganti Kamera" aria-label="Ganti Kamera">🔄</button>
+  </div>
+
+  <!-- Tap-to-Start Fallback (only shown if browser blocks auto-camera) -->
+  <div id="permission-overlay" class="permission-overlay hidden">
+    <button id="btn-enable-cam" class="enable-btn">📷 Aktifkan Kamera AR</button>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

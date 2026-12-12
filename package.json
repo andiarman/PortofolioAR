@@ -1,0 +1,8 @@
+{
+  "name": "web-ar-object-scanner",
+  "version": "1.0.0",
+  "description": "WebAR Object Scanner using TensorFlow.js COCO-SSD and Three.js",
+  "scripts": {
+    "start": "python -m http.server 8080"
+  }
+}
