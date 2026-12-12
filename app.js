@@ -518,18 +518,19 @@ async function startAR() {
       uiLoading: 'no',
       uiScanning: 'no',
       uiError: 'no',
-      filterMinCF: 0.0001,
-      filterBeta: 0.0015,
-      missTolerance: 8,
+      filterMinCF: 0.00015,
+      filterBeta: 0.002,
+      missTolerance: 6,
       warmupTolerance: 1,
     });
 
     const { renderer, scene, camera } = mindarThree;
 
-    // 2026 PBR Rendering Pipeline: ACES Filmic + Soft Shadows + PMREM Studio Env
+    // 2026 PBR Rendering Pipeline: ACES Filmic + On-Demand Soft Shadows + PMREM Studio Env
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     renderer.shadowMap.enabled = true;
+    renderer.shadowMap.autoUpdate = false;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const pmrem = new THREE.PMREMGenerator(renderer);
@@ -567,15 +568,20 @@ async function startAR() {
       const dt = (now - lastTime) * 0.001;
       lastTime = now;
 
-      // Update Real-Time Camera Light Estimation every 250ms via Rust WASM
-      if (now - lastLightCheck > 250 && mindarThree.video && mindarThree.video.readyState >= 2) {
-        lastLightCheck = now;
-        lightCtx.drawImage(mindarThree.video, 0, 0, 16, 16);
-        const pixels = lightCtx.getImageData(0, 0, 16, 16).data;
-        const [intensity, rTint, gTint, bTint] = wasm.estimateLighting(pixels);
-        dirLight.intensity += (intensity * 1.2 - dirLight.intensity) * 0.25;
-        dirLight.color.setRGB(rTint, gTint, bTint);
-        ambientLight.intensity += (intensity * 0.75 - ambientLight.intensity) * 0.25;
+      const hasVisible3D = allOverlayEntries.some((e) => e.type === '3d' && e.visible);
+
+      // Run Real-Time Camera Light Estimation & shadow updates only when a 3D model is visible
+      if (hasVisible3D) {
+        renderer.shadowMap.needsUpdate = true;
+        if (now - lastLightCheck > 250 && mindarThree.video && mindarThree.video.readyState >= 2) {
+          lastLightCheck = now;
+          lightCtx.drawImage(mindarThree.video, 0, 0, 16, 16);
+          const pixels = lightCtx.getImageData(0, 0, 16, 16).data;
+          const [intensity, rTint, gTint, bTint] = wasm.estimateLighting(pixels);
+          dirLight.intensity += (intensity * 1.2 - dirLight.intensity) * 0.25;
+          dirLight.color.setRGB(rTint, gTint, bTint);
+          ambientLight.intensity += (intensity * 0.75 - ambientLight.intensity) * 0.25;
+        }
       }
 
       for (const entry of allOverlayEntries) {
