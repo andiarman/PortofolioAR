@@ -7,14 +7,17 @@ import { loadAndNormalizeImage, load3DModel } from './shared/loaders.js';
 const container = document.getElementById('ar-container');
 const videoPool = document.getElementById('video-pool');
 const btnWebXR = document.getElementById('btn-webxr');
+const btnCapture = document.getElementById('btn-capture');
 const btnMute = document.getElementById('btn-mute');
 const btnFlip = document.getElementById('btn-flip');
+const shutterFlash = document.getElementById('shutter-flash');
 const permissionOverlay = document.getElementById('permission-overlay');
 const btnEnableCam = document.getElementById('btn-enable-cam');
 
 let mindarThree = null;
 let isStarted = false;
 let isMuted = true;
+let captureRequested = false;
 const allOverlayEntries = [];
 
 // Interactive touch/pointer gesture state for active 3D/AR items
@@ -595,12 +598,86 @@ async function startAR() {
         }
       }
       renderer.render(scene, camera);
+
+      if (captureRequested) {
+        captureRequested = false;
+        performCompositeCapture(mindarThree.video, renderer.domElement);
+      }
     });
   } catch (err) {
     console.error('Gagal memulai WebAR:', err);
     permissionOverlay.classList.remove('hidden');
   }
 }
+
+function triggerShutterFlash() {
+  shutterFlash.classList.add('active');
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      shutterFlash.classList.remove('active');
+    });
+  });
+}
+
+function performCompositeCapture(camVideo, glCanvas) {
+  try {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const viewW = window.innerWidth;
+    const viewH = window.innerHeight;
+
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = Math.round(viewW * dpr);
+    outCanvas.height = Math.round(viewH * dpr);
+    const ctx = outCanvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+
+    // 1. Draw live camera feed at its exact screen rect
+    if (camVideo && camVideo.readyState >= 2) {
+      const vRect = camVideo.getBoundingClientRect();
+      const isMirrored = (camVideo.style.transform || '').includes('scaleX(-1)');
+      ctx.save();
+      if (isMirrored) {
+        ctx.translate(vRect.left + vRect.width, vRect.top);
+        ctx.scale(-1, 1);
+        ctx.drawImage(camVideo, 0, 0, vRect.width, vRect.height);
+      } else {
+        ctx.drawImage(camVideo, vRect.left, vRect.top, vRect.width, vRect.height);
+      }
+      ctx.restore();
+    }
+
+    // 2. Composite WebGL AR overlay canvas on top at its exact screen rect
+    if (glCanvas) {
+      const cRect = glCanvas.getBoundingClientRect();
+      ctx.drawImage(glCanvas, cRect.left, cRect.top, cRect.width, cRect.height);
+    }
+
+    triggerShutterFlash();
+
+    outCanvas.toBlob(
+      (blob) => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        a.href = url;
+        a.download = `PortofolioAR-${ts}.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      },
+      'image/png'
+    );
+  } catch (err) {
+    console.error('Gagal mengambil gambar AR:', err);
+  }
+}
+
+btnCapture.addEventListener('click', () => {
+  if (!isStarted) return;
+  captureRequested = true;
+});
 
 btnMute.addEventListener('click', () => {
   isMuted = !isMuted;

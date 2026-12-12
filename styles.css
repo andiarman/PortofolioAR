@@ -67,6 +67,26 @@ body {
   transform: scale(0.92);
 }
 
+.capture-btn {
+  border-color: rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.shutter-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: #fff;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease-out;
+}
+
+.shutter-flash.active {
+  opacity: 0.75;
+  transition: none;
+}
+
 /* Permission / Tap-to-start overlay if autoplay camera blocked */
 .permission-overlay {
   position: fixed;
