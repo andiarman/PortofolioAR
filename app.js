@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { MindARThree } from 'mindar-image-three';
+import { getAllCustomTargets, getCompiledMind } from './shared/db.js';
+import { loadAndNormalizeImage, load3DModel } from './shared/loaders.js';
 
 const container = document.getElementById('ar-container');
 const videoPool = document.getElementById('video-pool');
@@ -47,60 +49,94 @@ async function loadRustWasm() {
   };
 }
 
-async function loadTargetsConfig() {
+/**
+ * Load targets either from IndexedDB (saved via /editor) or default ./assets/targets.json
+ */
+async function loadAppTargets() {
+  const customTargets = await getAllCustomTargets();
+  if (customTargets.length > 0) {
+    const compiledMind = await getCompiledMind();
+    const targets = customTargets.map((item) => ({
+      id: item.id,
+      type: item.type || 'video',
+      aspect: item.targetAspect || 16 / 9,
+      targetUrl: item.targetBlob ? URL.createObjectURL(item.targetBlob) : null,
+      resultUrl: item.resultBlob ? URL.createObjectURL(item.resultBlob) : null,
+      resultFileName: item.resultFileName || '',
+      modelScale: item.modelScale ?? 1,
+      modelRotX: item.modelRotX ?? 90,
+      modelRotY: item.modelRotY ?? 0,
+      modelRotZ: item.modelRotZ ?? 0,
+      autoRotate: item.autoRotate ?? true,
+    }));
+
+    if (compiledMind) {
+      const mindBlob = new Blob([compiledMind], { type: 'application/octet-stream' });
+      return {
+        targets,
+        targetSrc: URL.createObjectURL(mindBlob),
+      };
+    }
+
+    // Fallback compile if compiledMind missing
+    const targetSrc = await compileRuntimeTargets(targets);
+    return { targets, targetSrc };
+  }
+
+  // Default static targets from assets/targets.json
   const res = await fetch('./assets/targets.json', { cache: 'no-store' });
   if (!res.ok) throw new Error('Gagal memuat assets/targets.json');
   const list = await res.json();
-  if (!Array.isArray(list) || list.length === 0) {
-    throw new Error('assets/targets.json kosong');
-  }
-  return list;
-}
 
-function loadImage(src) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(`Gagal memuat gambar target: ${src}`));
-    img.src = src;
-  });
-}
+  const targets = list.map((d) => ({
+    id: d.id,
+    type: d.type || 'video',
+    aspect: d.aspect || null,
+    targetUrl: d.image,
+    resultUrl: d.video || d.result,
+    resultFileName: d.video || d.result || '',
+    modelScale: d.modelScale ?? 1,
+    modelRotX: d.modelRotX ?? 90,
+    modelRotY: d.modelRotY ?? 0,
+    modelRotZ: d.modelRotZ ?? 0,
+    autoRotate: d.autoRotate ?? true,
+  }));
 
-/**
- * Use pre-compiled ./assets/targets.mind for instant camera startup when available
- * (for single-target or precompiled multi-target). Otherwise compile targets.json.
- */
-async function resolveTargetSource(targets) {
   if (targets.length === 1) {
     try {
       const head = await fetch('./assets/targets.mind', { method: 'HEAD' });
       if (head.ok) {
-        return {
-          targetSrc: './assets/targets.mind',
-          aspects: [targets[0].aspect || (await getAspectFromImage(targets[0].image))],
-        };
+        if (!targets[0].aspect) {
+          const norm = await loadAndNormalizeImage(targets[0].targetUrl);
+          targets[0].aspect = norm.aspect;
+        }
+        return { targets, targetSrc: './assets/targets.mind' };
       }
     } catch (_) {
-      // Fall back to runtime compile
+      // Fallback
     }
   }
 
-  const images = await Promise.all(targets.map((t) => loadImage(t.image)));
-  const aspects = images.map((img) => img.naturalWidth / img.naturalHeight);
+  const targetSrc = await compileRuntimeTargets(targets);
+  return { targets, targetSrc };
+}
+
+async function compileRuntimeTargets(targets) {
+  const normalized = await Promise.all(targets.map((t) => loadAndNormalizeImage(t.targetUrl)));
+  normalized.forEach((n, i) => {
+    targets[i].aspect = n.aspect;
+  });
   const { Compiler } = await import(
     'https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image.prod.js'
   );
   const compiler = new Compiler();
-  await compiler.compileImageTargets(images, () => {});
+  await compiler.compileImageTargets(
+    normalized.map((n) => n.image),
+    () => {}
+  );
   const exportedBuffer = await compiler.exportData();
   const blob = new Blob([exportedBuffer], { type: 'application/octet-stream' });
-  return { targetSrc: URL.createObjectURL(blob), aspects };
-}
-
-async function getAspectFromImage(src) {
-  const img = await loadImage(src);
-  return img.naturalWidth / img.naturalHeight;
+  return URL.createObjectURL(blob);
 }
 
 function createVideoElement(src) {
@@ -117,17 +153,129 @@ function createVideoElement(src) {
   return video;
 }
 
+async function attachTargetContent(anchor, target, wasm) {
+  const planeAspect = target.aspect || 16 / 9;
+  const planeHeight = 1 / planeAspect;
+
+  if (target.type === '3d') {
+    const { group, mixer } = await load3DModel(target.resultUrl, target.resultFileName, {
+      scale: target.modelScale,
+      rotX: target.modelRotX,
+      rotY: target.modelRotY,
+      rotZ: target.modelRotZ,
+    });
+    group.visible = false;
+    anchor.group.add(group);
+
+    const entry = {
+      type: '3d',
+      group,
+      mixer,
+      autoRotate: target.autoRotate,
+      visible: false,
+    };
+    targetEntries.push(entry);
+
+    anchor.onTargetFound = () => {
+      entry.visible = true;
+      group.visible = true;
+    };
+    anchor.onTargetLost = () => {
+      entry.visible = false;
+      group.visible = false;
+    };
+    return;
+  }
+
+  if (target.type === 'image') {
+    const norm = await loadAndNormalizeImage(target.resultUrl, 2048);
+    const texture = new THREE.Texture(norm.image);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.needsUpdate = true;
+
+    const [rx, ry, ox, oy] = wasm.computeUvCrop(norm.width, norm.height, planeAspect);
+    texture.repeat.set(rx, ry);
+    texture.offset.set(ox, oy);
+
+    const geometry = new THREE.PlaneGeometry(1, planeHeight);
+    const material = new THREE.MeshBasicMaterial({
+      map: texture,
+      toneMapped: false,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+    });
+    anchor.group.add(new THREE.Mesh(geometry, material));
+
+    const entry = { type: 'image', material, visible: false };
+    targetEntries.push(entry);
+
+    anchor.onTargetFound = () => {
+      entry.visible = true;
+    };
+    anchor.onTargetLost = () => {
+      entry.visible = false;
+    };
+    return;
+  }
+
+  // Default: 'video' (supports all browser-playable video formats)
+  const videoEl = createVideoElement(target.resultUrl);
+  const texture = new THREE.VideoTexture(videoEl);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+
+  videoEl.addEventListener('loadedmetadata', () => {
+    const [rx, ry, ox, oy] = wasm.computeUvCrop(
+      videoEl.videoWidth,
+      videoEl.videoHeight,
+      planeAspect
+    );
+    texture.repeat.set(rx, ry);
+    texture.offset.set(ox, oy);
+  });
+
+  const geometry = new THREE.PlaneGeometry(1, planeHeight);
+  const material = new THREE.MeshBasicMaterial({
+    map: texture,
+    toneMapped: false,
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+  });
+
+  anchor.group.add(new THREE.Mesh(geometry, material));
+
+  const entry = {
+    type: 'video',
+    videoEl,
+    texture,
+    material,
+    visible: false,
+  };
+  targetEntries.push(entry);
+
+  anchor.onTargetFound = () => {
+    entry.visible = true;
+    videoEl.play().catch((err) => {
+      console.warn('Autoplay video tertahan:', err);
+    });
+  };
+
+  anchor.onTargetLost = () => {
+    entry.visible = false;
+    videoEl.pause();
+  };
+}
+
 async function startAR() {
   try {
     permissionOverlay.classList.add('hidden');
 
-    // Load Rust WASM core and target config in parallel for fast startup
-    const [wasm, targets] = await Promise.all([loadRustWasm(), loadTargetsConfig()]);
-    const { targetSrc, aspects } = await resolveTargetSource(targets);
+    const [wasm, appData] = await Promise.all([loadRustWasm(), loadAppTargets()]);
+    const { targets, targetSrc } = appData;
 
-    // Fast detection tuning:
-    // warmupTolerance: 1 -> locks onto photo on the 1st matched frame
-    // missTolerance: 8 -> holds steady during brief mobile hand shake
     mindarThree = new MindARThree({
       container,
       imageTargetSrc: targetSrc,
@@ -143,59 +291,18 @@ async function startAR() {
 
     const { renderer, scene, camera } = mindarThree;
 
-    targets.forEach((target, index) => {
-      const planeAspect = aspects[index] || 16 / 9;
-      const planeHeight = 1 / planeAspect;
+    // Lighting for 3D models
+    scene.add(new THREE.AmbientLight(0xffffff, 1.1));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.4);
+    dirLight.position.set(1.5, 3, 2.5);
+    scene.add(dirLight);
 
-      const videoEl = createVideoElement(target.video);
-      const texture = new THREE.VideoTexture(videoEl);
-      texture.colorSpace = THREE.SRGBColorSpace;
-      texture.minFilter = THREE.LinearFilter;
-      texture.magFilter = THREE.LinearFilter;
-
-      videoEl.addEventListener('loadedmetadata', () => {
-        const [rx, ry, ox, oy] = wasm.computeUvCrop(
-          videoEl.videoWidth,
-          videoEl.videoHeight,
-          planeAspect
-        );
-        texture.repeat.set(rx, ry);
-        texture.offset.set(ox, oy);
-      });
-
-      const geometry = new THREE.PlaneGeometry(1, planeHeight);
-      const material = new THREE.MeshBasicMaterial({
-        map: texture,
-        toneMapped: false,
-        transparent: true,
-        opacity: 0,
-        side: THREE.DoubleSide,
-      });
-
-      const plane = new THREE.Mesh(geometry, material);
-      const anchor = mindarThree.addAnchor(index);
-      anchor.group.add(plane);
-
-      const entry = {
-        videoEl,
-        texture,
-        material,
-        visible: false,
-      };
-      targetEntries.push(entry);
-
-      anchor.onTargetFound = () => {
-        entry.visible = true;
-        videoEl.play().catch((err) => {
-          console.warn(`Autoplay video target #${index} tertahan:`, err);
-        });
-      };
-
-      anchor.onTargetLost = () => {
-        entry.visible = false;
-        videoEl.pause();
-      };
-    });
+    await Promise.all(
+      targets.map((target, index) => {
+        const anchor = mindarThree.addAnchor(index);
+        return attachTargetContent(anchor, target, wasm);
+      })
+    );
 
     await mindarThree.start();
     isStarted = true;
@@ -207,13 +314,24 @@ async function startAR() {
       lastTime = now;
 
       for (const entry of targetEntries) {
-        entry.material.opacity = wasm.smoothOpacity(
-          entry.material.opacity,
-          entry.visible,
-          dt
-        );
-        if (entry.visible && entry.videoEl.readyState >= entry.videoEl.HAVE_CURRENT_DATA) {
-          entry.texture.needsUpdate = true;
+        if (entry.type === '3d') {
+          if (entry.visible) {
+            if (entry.mixer) entry.mixer.update(dt);
+            if (entry.autoRotate) entry.group.rotation.z += dt * 0.7;
+          }
+        } else {
+          entry.material.opacity = wasm.smoothOpacity(
+            entry.material.opacity,
+            entry.visible,
+            dt
+          );
+          if (
+            entry.type === 'video' &&
+            entry.visible &&
+            entry.videoEl.readyState >= entry.videoEl.HAVE_CURRENT_DATA
+          ) {
+            entry.texture.needsUpdate = true;
+          }
         }
       }
       renderer.render(scene, camera);
@@ -229,7 +347,9 @@ btnMute.addEventListener('click', () => {
   isMuted = !isMuted;
   btnMute.textContent = isMuted ? '🔇' : '🔊';
   for (const entry of targetEntries) {
-    entry.videoEl.muted = isMuted;
+    if (entry.videoEl) {
+      entry.videoEl.muted = isMuted;
+    }
   }
 });
 
@@ -243,7 +363,6 @@ btnFlip.addEventListener('click', () => {
   }
 });
 
-// Manual enable button if browser blocks auto-start
 btnEnableCam.addEventListener('click', () => {
   startAR();
 });
