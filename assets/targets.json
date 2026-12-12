@@ -3,6 +3,7 @@
     "id": "arsitektur-1",
     "title": "Foto Arsitektur 1",
     "image": "./assets/target.jpg",
-    "video": "./assets/video.mp4"
+    "video": "./assets/video.mp4",
+    "aspect": 1.793345
   }
 ]

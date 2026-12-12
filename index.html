@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>AR Architectural Photo Player</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="preload" href="./assets/targets.mind" as="fetch" crossorigin="anonymous" />
+  <link rel="preload" href="./pkg/ar_core.wasm" as="fetch" crossorigin="anonymous" />
   <script type="importmap">
     {
       "imports": {
@@ -21,12 +23,6 @@
 
   <!-- Container for dynamic AR video elements -->
   <div id="video-pool" class="hidden-videos"></div>
-
-  <!-- Minimal Floating Status Pill -->
-  <div id="status-pill" class="status-pill">
-    <span class="dot" id="status-dot"></span>
-    <span id="status-label">Mempersiapkan kamera AR...</span>
-  </div>
 
   <!-- Minimal Floating Action Buttons (Mute & Flip Camera) -->
   <div class="floating-controls">

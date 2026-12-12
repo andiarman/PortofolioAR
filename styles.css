@@ -17,9 +17,7 @@ body {
 }
 
 /* Full-screen camera viewport.
-   Do NOT force width/height/object-fit on MindAR's child video/canvas,
-   because MindAR positions and sizes them to match the camera's true
-   aspect ratio 1:1 without stretching the AR video plane on mobile. */
+   MindAR manages child video/canvas sizing to preserve true camera aspect ratio. */
 #ar-container {
   position: fixed;
   inset: 0;
@@ -36,47 +34,6 @@ body {
   overflow: hidden;
   opacity: 0;
   pointer-events: none;
-}
-
-/* Minimal translucent status pill at top */
-.status-pill {
-  position: fixed;
-  top: max(16px, env(safe-area-inset-top));
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 20;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 16px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.52);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: #fff;
-  font-size: 0.84rem;
-  font-weight: 500;
-  pointer-events: none;
-  white-space: nowrap;
-  transition: opacity 0.3s ease;
-}
-
-.status-pill .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #ffbb00;
-  box-shadow: 0 0 8px #ffbb00;
-}
-
-.status-pill.tracking .dot {
-  background: #00ff88;
-  box-shadow: 0 0 8px #00ff88;
-}
-
-.status-pill.hidden {
-  opacity: 0;
 }
 
 /* Minimal corner floating buttons */
