@@ -1,16 +1,29 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { MindARThree } from 'mindar-image-three';
-import { getAllCustomTargets, getCompiledMind } from './shared/db.js';
-import { loadAndNormalizeImage, load3DModel } from './shared/loaders.js';
+import {
+  getAllCustomTargets,
+  getCompiledMind,
+  saveGalleryPhoto,
+  getGalleryPhotos,
+  deleteGalleryPhoto,
+} from './shared/db.js?v=2';
+import { loadAndNormalizeImage, load3DModel } from './shared/loaders.js?v=2';
 
 const container = document.getElementById('ar-container');
 const videoPool = document.getElementById('video-pool');
 const btnWebXR = document.getElementById('btn-webxr');
+const btnGallery = document.getElementById('btn-gallery');
+const galleryThumbImg = document.getElementById('gallery-thumb-img');
+const galleryThumbIcon = document.getElementById('gallery-thumb-icon');
 const btnCapture = document.getElementById('btn-capture');
 const btnMute = document.getElementById('btn-mute');
 const btnFlip = document.getElementById('btn-flip');
 const shutterFlash = document.getElementById('shutter-flash');
+const saveToast = document.getElementById('save-toast');
+const galleryModal = document.getElementById('gallery-modal');
+const btnCloseGallery = document.getElementById('btn-close-gallery');
+const galleryGrid = document.getElementById('gallery-grid');
 const permissionOverlay = document.getElementById('permission-overlay');
 const btnEnableCam = document.getElementById('btn-enable-cam');
 
@@ -655,24 +668,117 @@ function performCompositeCapture(camVideo, glCanvas) {
     triggerShutterFlash();
 
     outCanvas.toBlob(
-      (blob) => {
+      async (blob) => {
         if (!blob) return;
+        const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        const fileName = `PortofolioAR-${ts}.jpg`;
+
+        // 1. Save to IndexedDB In-App Gallery
+        await saveGalleryPhoto({
+          id: `photo-${Date.now()}`,
+          blob,
+          fileName,
+          createdAt: Date.now(),
+        });
+        await refreshGalleryThumb();
+
+        // 2. Save directly to device Downloads/Gallery (.jpg is auto-indexed by Android Gallery)
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
-        const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
         a.href = url;
-        a.download = `PortofolioAR-${ts}.png`;
+        a.download = fileName;
         document.body.appendChild(a);
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+        saveToast.classList.remove('hidden');
+        clearTimeout(performCompositeCapture._toastTimer);
+        performCompositeCapture._toastTimer = setTimeout(
+          () => saveToast.classList.add('hidden'),
+          2000
+        );
       },
-      'image/png'
+      'image/jpeg',
+      0.95
     );
   } catch (err) {
     console.error('Gagal mengambil gambar AR:', err);
   }
 }
+
+async function refreshGalleryThumb() {
+  try {
+    const photos = await getGalleryPhotos();
+    if (photos.length > 0 && photos[0].blob) {
+      galleryThumbImg.src = URL.createObjectURL(photos[0].blob);
+      galleryThumbImg.classList.remove('hidden');
+      galleryThumbIcon.classList.add('hidden');
+    } else {
+      galleryThumbImg.classList.add('hidden');
+      galleryThumbIcon.classList.remove('hidden');
+    }
+  } catch (_) {}
+}
+
+async function openGalleryModal() {
+  galleryModal.classList.remove('hidden');
+  galleryGrid.innerHTML = '';
+  const photos = await getGalleryPhotos();
+
+  if (photos.length === 0) {
+    galleryGrid.innerHTML =
+      '<p style="color:#94a3b8;font-size:0.9rem;grid-column:1/-1;">Belum ada foto AR yang diambil.</p>';
+    return;
+  }
+
+  for (const photo of photos) {
+    const url = URL.createObjectURL(photo.blob);
+    const card = document.createElement('div');
+    card.className = 'gallery-card';
+
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = photo.fileName;
+
+    const actions = document.createElement('div');
+    actions.className = 'gallery-card-actions';
+
+    const saveBtn = document.createElement('button');
+    saveBtn.textContent = '💾 Simpan';
+    saveBtn.addEventListener('click', async () => {
+      const file = new File([photo.blob], photo.fileName, { type: 'image/jpeg' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: 'PortofolioAR' });
+          return;
+        } catch (_) {}
+      }
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = photo.fileName;
+      a.click();
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.textContent = '🗑️';
+    delBtn.addEventListener('click', async () => {
+      await deleteGalleryPhoto(photo.id);
+      await refreshGalleryThumb();
+      await openGalleryModal();
+    });
+
+    actions.appendChild(saveBtn);
+    actions.appendChild(delBtn);
+    card.appendChild(img);
+    card.appendChild(actions);
+    galleryGrid.appendChild(card);
+  }
+}
+
+btnGallery.addEventListener('click', openGalleryModal);
+btnCloseGallery.addEventListener('click', () => galleryModal.classList.add('hidden'));
+refreshGalleryThumb();
 
 btnCapture.addEventListener('click', () => {
   if (!isStarted) return;

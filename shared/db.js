@@ -1,7 +1,8 @@
 const DB_NAME = 'PortofolioAR_DB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_TARGETS = 'targets';
 const STORE_META = 'meta';
+const STORE_GALLERY = 'gallery';
 
 function openDB() {
   return new Promise((resolve, reject) => {
@@ -13,6 +14,9 @@ function openDB() {
       }
       if (!db.objectStoreNames.contains(STORE_META)) {
         db.createObjectStore(STORE_META, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(STORE_GALLERY)) {
+        db.createObjectStore(STORE_GALLERY, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -74,6 +78,40 @@ export async function clearCustomTargets() {
     const tx = db.transaction([STORE_TARGETS, STORE_META], 'readwrite');
     tx.objectStore(STORE_TARGETS).clear();
     tx.objectStore(STORE_META).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function saveGalleryPhoto(photo) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_GALLERY, 'readwrite');
+    tx.objectStore(STORE_GALLERY).put(photo);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function getGalleryPhotos() {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_GALLERY, 'readonly');
+    const req = tx.objectStore(STORE_GALLERY).getAll();
+    req.onsuccess = () => {
+      const items = req.result || [];
+      items.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+      resolve(items);
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function deleteGalleryPhoto(id) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_GALLERY, 'readwrite');
+    tx.objectStore(STORE_GALLERY).delete(id);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
