@@ -1,10 +1,12 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { MindARThree } from 'mindar-image-three';
 import { getAllCustomTargets, getCompiledMind } from './shared/db.js';
 import { loadAndNormalizeImage, load3DModel } from './shared/loaders.js';
 
 const container = document.getElementById('ar-container');
 const videoPool = document.getElementById('video-pool');
+const btnWebXR = document.getElementById('btn-webxr');
 const btnMute = document.getElementById('btn-mute');
 const btnFlip = document.getElementById('btn-flip');
 const permissionOverlay = document.getElementById('permission-overlay');
@@ -15,8 +17,17 @@ let isStarted = false;
 let isMuted = true;
 const allOverlayEntries = [];
 
+// Interactive touch/pointer gesture state for active 3D/AR items
+const gestureState = {
+  userScale: 1,
+  userRotZ: 0,
+  dragging: false,
+  lastX: 0,
+  pinchDist: 0,
+};
+
 /**
- * Load compiled Rust WebAssembly core (pkg/ar_core.wasm)
+ * Load upgraded 2026 Rust WebAssembly AR Core (pkg/ar_core.wasm)
  */
 async function loadRustWasm() {
   const response = await fetch('./pkg/ar_core.wasm');
@@ -40,11 +51,22 @@ async function loadRustWasm() {
   return {
     computeUvCrop(videoW, videoH, planeAspect) {
       exports.compute_uv_crop(videoW, videoH, planeAspect);
-      const ptr = exports.get_uv_out_ptr();
+      const ptr = exports.get_out_ptr();
       return new Float32Array(exports.memory.buffer, ptr, 4);
     },
     smoothOpacity(current, visible, dt) {
       return exports.smooth_opacity(current, visible ? 1 : 0, dt);
+    },
+    smoothScale(current, visible, dt) {
+      return exports.smooth_scale(current, visible ? 1 : 0, dt);
+    },
+    estimateLighting(rgbaPixels) {
+      const samplePtr = exports.get_sample_ptr();
+      const dst = new Uint8Array(exports.memory.buffer, samplePtr, 1024);
+      dst.set(rgbaPixels.subarray(0, 1024));
+      exports.estimate_lighting(Math.min(256, rgbaPixels.length / 4));
+      const outPtr = exports.get_out_ptr();
+      return new Float32Array(exports.memory.buffer, outPtr, 4);
     },
   };
 }
@@ -71,7 +93,6 @@ function normalizeTargetRecord(item) {
     };
   }
 
-  // Legacy single-item record
   return {
     id: item.id,
     aspect: item.targetAspect || item.aspect || null,
@@ -96,9 +117,6 @@ function normalizeTargetRecord(item) {
   };
 }
 
-/**
- * Load targets either from IndexedDB (saved via /editor) or default ./assets/targets.json
- */
 async function loadAppTargets() {
   const customTargets = await getAllCustomTargets();
   if (customTargets.length > 0) {
@@ -182,15 +200,32 @@ async function createOverlayEntry(anchor, ov, baseAspect, wasm) {
       rotY: ov.rotY,
       rotZ: ov.rotZ,
     });
-    group.visible = false;
-    anchor.group.add(group);
+
+    // Enable soft shadows on 3D meshes
+    group.traverse((child) => {
+      if (child.isMesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+      }
+    });
+
+    // Wrap in pivot for smooth spring scale + user gesture rotation
+    const pivot = new THREE.Group();
+    pivot.add(group);
+    pivot.scale.setScalar(0.01);
+    pivot.visible = false;
+    anchor.group.add(pivot);
 
     return {
       type: '3d',
+      pivot,
       group,
       mixer,
+      baseRotZ: group.rotation.z,
+      animScale: 0.01,
       autoRotate: ov.autoRotate,
       visible: false,
+      rawOverlay: ov,
     };
   }
 
@@ -220,7 +255,7 @@ async function createOverlayEntry(anchor, ov, baseAspect, wasm) {
     );
     anchor.group.add(mesh);
 
-    return { type: 'image', material, visible: false };
+    return { type: 'image', mesh, material, visible: false };
   }
 
   // Video overlay
@@ -265,12 +300,25 @@ async function createOverlayEntry(anchor, ov, baseAspect, wasm) {
     type: 'video',
     videoEl,
     texture,
+    mesh,
     material,
     visible: false,
   };
 }
 
 async function attachTarget(anchor, target, wasm) {
+  const has3D = target.overlays.some((o) => o.type === '3d');
+  if (has3D) {
+    // Invisible shadow-catcher plane resting on the scanned photo
+    const shadowPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.2, 2.2),
+      new THREE.ShadowMaterial({ opacity: 0.32 })
+    );
+    shadowPlane.receiveShadow = true;
+    shadowPlane.position.z = 0.002;
+    anchor.group.add(shadowPlane);
+  }
+
   const entries = await Promise.all(
     target.overlays.map((ov) => createOverlayEntry(anchor, ov, target.aspect, wasm))
   );
@@ -280,7 +328,7 @@ async function attachTarget(anchor, target, wasm) {
     for (const entry of entries) {
       entry.visible = true;
       if (entry.type === '3d') {
-        entry.group.visible = true;
+        entry.pivot.visible = true;
       } else if (entry.type === 'video') {
         entry.videoEl.play().catch((err) => {
           console.warn('Autoplay video tertahan:', err);
@@ -292,13 +340,149 @@ async function attachTarget(anchor, target, wasm) {
   anchor.onTargetLost = () => {
     for (const entry of entries) {
       entry.visible = false;
-      if (entry.type === '3d') {
-        entry.group.visible = false;
-      } else if (entry.type === 'video') {
+      if (entry.type === 'video') {
         entry.videoEl.pause();
       }
     }
   };
+}
+
+function setupTouchGestures() {
+  container.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.floating-controls')) return;
+    gestureState.dragging = true;
+    gestureState.lastX = e.clientX;
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (!gestureState.dragging) return;
+    const dx = e.clientX - gestureState.lastX;
+    gestureState.lastX = e.clientX;
+    gestureState.userRotZ += dx * 0.01;
+  });
+
+  window.addEventListener('pointerup', () => {
+    gestureState.dragging = false;
+  });
+
+  container.addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches.length === 2) {
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        const dist = Math.hypot(dx, dy);
+        if (gestureState.pinchDist > 0) {
+          const factor = dist / gestureState.pinchDist;
+          gestureState.userScale = Math.max(0.4, Math.min(2.5, gestureState.userScale * factor));
+        }
+        gestureState.pinchDist = dist;
+      }
+    },
+    { passive: true }
+  );
+
+  container.addEventListener('touchend', () => {
+    gestureState.pinchDist = 0;
+  });
+
+  container.addEventListener(
+    'wheel',
+    (e) => {
+      const delta = e.deltaY > 0 ? 0.94 : 1.06;
+      gestureState.userScale = Math.max(0.4, Math.min(2.5, gestureState.userScale * delta));
+    },
+    { passive: true }
+  );
+}
+
+/**
+ * Check WebXR Immersive AR (Hit-Test) availability for 2026 XR devices
+ */
+async function checkWebXRSupport(targets) {
+  if (!('xr' in navigator)) return;
+  try {
+    const supported = await navigator.xr.isSessionSupported('immersive-ar');
+    if (!supported) return;
+
+    const first3D = targets.flatMap((t) => t.overlays).find((o) => o.type === '3d');
+    if (!first3D) return;
+
+    btnWebXR.classList.remove('hidden');
+    btnWebXR.addEventListener('click', () => launchWebXRSession(first3D));
+  } catch (_) {}
+}
+
+async function launchWebXRSession(overlay3D) {
+  try {
+    if (mindarThree) {
+      mindarThree.stop();
+    }
+    const xrRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    xrRenderer.xr.enabled = true;
+    xrRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+
+    const xrScene = new THREE.Scene();
+    const xrCamera = new THREE.PerspectiveCamera();
+    const pmrem = new THREE.PMREMGenerator(xrRenderer);
+    xrScene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    xrScene.add(new THREE.AmbientLight(0xffffff, 1.0));
+
+    const { group } = await load3DModel(overlay3D.resultUrl, overlay3D.resultFileName, {
+      scale: 0.45 * (overlay3D.scale ?? 1),
+      posX: 0,
+      posY: 0,
+      posZ: 0,
+      rotX: 0,
+      rotY: 0,
+      rotZ: 0,
+    });
+    group.visible = false;
+    xrScene.add(group);
+
+    const reticle = new THREE.Mesh(
+      new THREE.RingGeometry(0.08, 0.11, 32).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0x00d4ff })
+    );
+    reticle.matrixAutoUpdate = false;
+    reticle.visible = false;
+    xrScene.add(reticle);
+
+    const session = await navigator.xr.requestSession('immersive-ar', {
+      requiredFeatures: ['hit-test'],
+    });
+    xrRenderer.xr.setReferenceSpaceType('local');
+    await xrRenderer.xr.setSession(session);
+
+    const viewerSpace = await session.requestReferenceSpace('viewer');
+    const hitTestSource = await session.requestHitTestSource({ space: viewerSpace });
+
+    const controller = xrRenderer.xr.getController(0);
+    controller.addEventListener('select', () => {
+      if (reticle.visible) {
+        group.position.setFromMatrixPosition(reticle.matrix);
+        group.visible = true;
+      }
+    });
+    xrScene.add(controller);
+
+    xrRenderer.setAnimationLoop((_, frame) => {
+      if (frame) {
+        const refSpace = xrRenderer.xr.getReferenceSpace();
+        const hits = frame.getHitTestResults(hitTestSource);
+        if (hits.length > 0) {
+          const pose = hits[0].getPose(refSpace);
+          reticle.visible = true;
+          reticle.matrix.fromArray(pose.transform.matrix);
+        } else {
+          reticle.visible = false;
+        }
+      }
+      xrRenderer.render(xrScene, xrCamera);
+    });
+  } catch (err) {
+    console.warn('WebXR session gagal:', err);
+  }
 }
 
 async function startAR() {
@@ -307,6 +491,9 @@ async function startAR() {
 
     const [wasm, appData] = await Promise.all([loadRustWasm(), loadAppTargets()]);
     const { targets, targetSrc } = appData;
+
+    checkWebXRSupport(targets);
+    setupTouchGestures();
 
     mindarThree = new MindARThree({
       container,
@@ -323,9 +510,22 @@ async function startAR() {
 
     const { renderer, scene, camera } = mindarThree;
 
-    scene.add(new THREE.AmbientLight(0xffffff, 1.1));
+    // 2026 PBR Rendering Pipeline: ACES Filmic + Soft Shadows + PMREM Studio Env
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.9);
+    scene.add(ambientLight);
+
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.4);
     dirLight.position.set(1.5, 3, 2.5);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.set(1024, 1024);
     scene.add(dirLight);
 
     await Promise.all(
@@ -338,17 +538,46 @@ async function startAR() {
     await mindarThree.start();
     isStarted = true;
 
+    // Offscreen 16x16 canvas for Rust WASM real-time camera light estimation
+    const lightCanvas = document.createElement('canvas');
+    lightCanvas.width = 16;
+    lightCanvas.height = 16;
+    const lightCtx = lightCanvas.getContext('2d', { willReadFrequently: true });
+    let lastLightCheck = 0;
+
     let lastTime = performance.now();
     renderer.setAnimationLoop(() => {
       const now = performance.now();
       const dt = (now - lastTime) * 0.001;
       lastTime = now;
 
+      // Update Real-Time Camera Light Estimation every 250ms via Rust WASM
+      if (now - lastLightCheck > 250 && mindarThree.video && mindarThree.video.readyState >= 2) {
+        lastLightCheck = now;
+        lightCtx.drawImage(mindarThree.video, 0, 0, 16, 16);
+        const pixels = lightCtx.getImageData(0, 0, 16, 16).data;
+        const [intensity, rTint, gTint, bTint] = wasm.estimateLighting(pixels);
+        dirLight.intensity += (intensity * 1.2 - dirLight.intensity) * 0.25;
+        dirLight.color.setRGB(rTint, gTint, bTint);
+        ambientLight.intensity += (intensity * 0.75 - ambientLight.intensity) * 0.25;
+      }
+
       for (const entry of allOverlayEntries) {
         if (entry.type === '3d') {
+          entry.animScale = wasm.smoothScale(entry.animScale, entry.visible, dt);
+          if (entry.animScale < 0.02 && !entry.visible) {
+            entry.pivot.visible = false;
+          } else {
+            entry.pivot.visible = true;
+            entry.pivot.scale.setScalar(entry.animScale * gestureState.userScale);
+          }
+
           if (entry.visible) {
             if (entry.mixer) entry.mixer.update(dt);
-            if (entry.autoRotate) entry.group.rotation.z += dt * 0.7;
+            if (entry.autoRotate) {
+              entry.baseRotZ += dt * 0.7;
+            }
+            entry.group.rotation.z = entry.baseRotZ + gestureState.userRotZ;
           }
         } else {
           entry.material.opacity = wasm.smoothOpacity(
