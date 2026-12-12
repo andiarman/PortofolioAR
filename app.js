@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { MindARThree } from 'mindar-image-three';
 
 const container = document.getElementById('ar-container');
-const arVideo = document.getElementById('ar-video');
+const videoPool = document.getElementById('video-pool');
 const statusPill = document.getElementById('status-pill');
 const statusLabel = document.getElementById('status-label');
 const btnMute = document.getElementById('btn-mute');
@@ -12,36 +12,49 @@ const btnEnableCam = document.getElementById('btn-enable-cam');
 
 let mindarThree = null;
 let isStarted = false;
-let currentFacing = 'environment'; // 'environment' (belakang) | 'user' (depan)
+let isMuted = true;
+const activeTargets = new Set();
+const targetEntries = [];
 
 /**
- * Resolve imageTargetSrc:
- * Uses pre-compiled ./assets/targets.mind if available;
- * otherwise compiles ./assets/target.jpg in-browser into a Blob URL.
+ * Load target definitions from ./assets/targets.json
  */
-async function getTargetSrc() {
-  try {
-    const res = await fetch('./assets/targets.mind', { method: 'HEAD' });
-    if (res.ok) {
-      return './assets/targets.mind';
-    }
-  } catch (_) {
-    // Fallback to runtime compilation
+async function loadTargetsConfig() {
+  const res = await fetch('./assets/targets.json', { cache: 'no-store' });
+  if (!res.ok) {
+    throw new Error('Gagal memuat assets/targets.json');
   }
+  const list = await res.json();
+  if (!Array.isArray(list) || list.length === 0) {
+    throw new Error('assets/targets.json kosong');
+  }
+  return list;
+}
 
-  statusLabel.textContent = 'Memproses target foto arsitektur...';
-  const { Compiler } = await import('https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image.prod.js');
+/**
+ * Load an HTMLImageElement and resolve with its natural dimensions
+ */
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`Gagal memuat gambar target: ${src}`));
+    img.src = src;
+  });
+}
+
+/**
+ * Compile all target images into a single MindAR target buffer
+ */
+async function compileTargets(images) {
+  statusLabel.textContent = `Memproses ${images.length} target foto...`;
+  const { Compiler } = await import(
+    'https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image.prod.js'
+  );
   const compiler = new Compiler();
 
-  const img = await new Promise((resolve, reject) => {
-    const image = new Image();
-    image.crossOrigin = 'anonymous';
-    image.onload = () => resolve(image);
-    image.onerror = reject;
-    image.src = './assets/target.jpg';
-  });
-
-  await compiler.compileImageTargets([img], (progress) => {
+  await compiler.compileImageTargets(images, (progress) => {
     statusLabel.textContent = `Memproses target foto... ${Math.round(progress)}%`;
   });
 
@@ -50,9 +63,58 @@ async function getTargetSrc() {
   return URL.createObjectURL(blob);
 }
 
-function getTargetAspectHeight() {
-  // target.jpg is 1024x571 -> aspect height relative to width=1
-  return 571 / 1024;
+/**
+ * Crop VideoTexture UVs (object-fit: cover) so the video never stretches
+ * even if the video's aspect ratio differs from the target photo.
+ */
+function fitVideoTextureToPlane(texture, videoEl, planeAspect) {
+  if (!videoEl.videoWidth || !videoEl.videoHeight) return;
+  const videoAspect = videoEl.videoWidth / videoEl.videoHeight;
+
+  if (Math.abs(videoAspect - planeAspect) < 0.01) {
+    texture.repeat.set(1, 1);
+    texture.offset.set(0, 0);
+    return;
+  }
+
+  if (videoAspect > planeAspect) {
+    // Video is wider than photo: crop left/right
+    const scaleX = planeAspect / videoAspect;
+    texture.repeat.set(scaleX, 1);
+    texture.offset.set((1 - scaleX) / 2, 0);
+  } else {
+    // Video is taller than photo: crop top/bottom
+    const scaleY = videoAspect / planeAspect;
+    texture.repeat.set(1, scaleY);
+    texture.offset.set(0, (1 - scaleY) / 2);
+  }
+}
+
+function createVideoElement(src) {
+  const video = document.createElement('video');
+  video.src = src;
+  video.loop = true;
+  video.muted = isMuted;
+  video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  video.setAttribute('webkit-playsinline', '');
+  video.preload = 'auto';
+  video.crossOrigin = 'anonymous';
+  videoPool.appendChild(video);
+  return video;
+}
+
+function updateStatusUI() {
+  if (activeTargets.size > 0) {
+    statusPill.classList.add('tracking');
+    statusLabel.textContent =
+      activeTargets.size === 1
+        ? 'Foto Terdeteksi • Memutar Video AR'
+        : `${activeTargets.size} Foto Terdeteksi • Memutar Video AR`;
+  } else {
+    statusPill.classList.remove('tracking');
+    statusLabel.textContent = 'Arahkan kamera ke foto arsitektur';
+  }
 }
 
 async function startAR() {
@@ -60,61 +122,95 @@ async function startAR() {
     permissionOverlay.classList.add('hidden');
     statusLabel.textContent = 'Mengaktifkan kamera AR...';
 
-    const targetSrc = await getTargetSrc();
+    const targets = await loadTargetsConfig();
+    const images = await Promise.all(targets.map((t) => loadImage(t.image)));
+    const targetSrc = await compileTargets(images);
 
+    // maxTrack >= 2 allows tracking multiple photos simultaneously in frame.
+    // Tuned One-Euro Filter (filterMinCF / filterBeta) + missTolerance reduces
+    // hand-shake wobble and stretching on mobile cameras.
     mindarThree = new MindARThree({
       container,
       imageTargetSrc: targetSrc,
+      maxTrack: Math.max(2, targets.length),
       uiLoading: 'no',
       uiScanning: 'no',
       uiError: 'no',
-      filterMinCF: 0.0001,
-      filterBeta: 0.001,
-      missTolerance: 5,
-      warmupTolerance: 3,
+      filterMinCF: 0.00005,
+      filterBeta: 0.0006,
+      missTolerance: 12,
+      warmupTolerance: 4,
     });
 
     const { renderer, scene, camera } = mindarThree;
 
-    // Video texture mapped onto a plane matching the exact photo area
-    const videoTexture = new THREE.VideoTexture(arVideo);
-    videoTexture.colorSpace = THREE.SRGBColorSpace;
-    videoTexture.minFilter = THREE.LinearFilter;
-    videoTexture.magFilter = THREE.LinearFilter;
+    targets.forEach((target, index) => {
+      const img = images[index];
+      const planeAspect = img.naturalWidth / img.naturalHeight;
+      const planeHeight = img.naturalHeight / img.naturalWidth;
 
-    const planeGeometry = new THREE.PlaneGeometry(1, getTargetAspectHeight());
-    const planeMaterial = new THREE.MeshBasicMaterial({
-      map: videoTexture,
-      toneMapped: false,
-      side: THREE.DoubleSide,
-    });
-    const videoPlane = new THREE.Mesh(planeGeometry, planeMaterial);
+      const videoEl = createVideoElement(target.video);
+      const texture = new THREE.VideoTexture(videoEl);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.minFilter = THREE.LinearFilter;
+      texture.magFilter = THREE.LinearFilter;
 
-    // Anchor 0 = architectural photo (target.jpg)
-    const anchor = mindarThree.addAnchor(0);
-    anchor.group.add(videoPlane);
-
-    anchor.onTargetFound = () => {
-      statusPill.classList.add('tracking');
-      statusLabel.textContent = 'Foto Terdeteksi • Memutar Video AR';
-      arVideo.play().catch((err) => {
-        console.warn('Autoplay video tertahan:', err);
+      videoEl.addEventListener('loadedmetadata', () => {
+        fitVideoTextureToPlane(texture, videoEl, planeAspect);
       });
-    };
 
-    anchor.onTargetLost = () => {
-      statusPill.classList.remove('tracking');
-      statusLabel.textContent = 'Arahkan kamera ke foto arsitektur';
-      arVideo.pause();
-    };
+      const geometry = new THREE.PlaneGeometry(1, planeHeight);
+      const material = new THREE.MeshBasicMaterial({
+        map: texture,
+        toneMapped: false,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+      });
+
+      const plane = new THREE.Mesh(geometry, material);
+      const anchor = mindarThree.addAnchor(index);
+      anchor.group.add(plane);
+
+      const entry = {
+        index,
+        videoEl,
+        texture,
+        material,
+        visible: false,
+      };
+      targetEntries.push(entry);
+
+      anchor.onTargetFound = () => {
+        entry.visible = true;
+        activeTargets.add(index);
+        updateStatusUI();
+        videoEl.play().catch((err) => {
+          console.warn(`Autoplay video target #${index} tertahan:`, err);
+        });
+      };
+
+      anchor.onTargetLost = () => {
+        entry.visible = false;
+        activeTargets.delete(index);
+        updateStatusUI();
+        videoEl.pause();
+      };
+    });
 
     await mindarThree.start();
     isStarted = true;
-    statusLabel.textContent = 'Arahkan kamera ke foto arsitektur';
+    updateStatusUI();
 
     renderer.setAnimationLoop(() => {
-      if (arVideo.readyState >= arVideo.HAVE_CURRENT_DATA) {
-        videoTexture.needsUpdate = true;
+      for (const entry of targetEntries) {
+        // Smooth opacity fade-in to prevent harsh flicker on hand shake
+        const targetOpacity = entry.visible ? 1 : 0;
+        entry.material.opacity += (targetOpacity - entry.material.opacity) * 0.22;
+
+        if (entry.visible && entry.videoEl.readyState >= entry.videoEl.HAVE_CURRENT_DATA) {
+          entry.texture.needsUpdate = true;
+        }
       }
       renderer.render(scene, camera);
     });
@@ -125,18 +221,20 @@ async function startAR() {
   }
 }
 
-// Mute / Unmute AR Video
+// Mute / Unmute all AR videos
 btnMute.addEventListener('click', () => {
-  arVideo.muted = !arVideo.muted;
-  btnMute.textContent = arVideo.muted ? '🔇' : '🔊';
+  isMuted = !isMuted;
+  btnMute.textContent = isMuted ? '🔇' : '🔊';
+  for (const entry of targetEntries) {
+    entry.videoEl.muted = isMuted;
+  }
 });
 
 // Flip Camera (Front / Rear)
-btnFlip.addEventListener('click', async () => {
+btnFlip.addEventListener('click', () => {
   if (!mindarThree || !isStarted) return;
   try {
     mindarThree.switchCamera();
-    currentFacing = currentFacing === 'environment' ? 'user' : 'environment';
   } catch (err) {
     console.warn('Switch camera tidak didukung di perangkat ini:', err);
   }

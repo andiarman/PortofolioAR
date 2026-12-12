@@ -13,37 +13,35 @@ body {
   font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
   user-select: none;
   -webkit-user-select: none;
+  touch-action: none;
 }
 
-/* Full-screen camera viewport */
+/* Full-screen camera viewport.
+   Do NOT force width/height/object-fit on MindAR's child video/canvas,
+   because MindAR positions and sizes them to match the camera's true
+   aspect ratio 1:1 without stretching the AR video plane on mobile. */
 #ar-container {
   position: fixed;
   inset: 0;
   width: 100vw;
-  height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: #000;
 }
 
-/* Ensure MindAR video & canvas fill the entire screen */
-#ar-container video,
-#ar-container canvas {
-  position: absolute !important;
-  top: 0 !important;
-  left: 0 !important;
-  width: 100% !important;
-  height: 100% !important;
-  object-fit: cover !important;
-}
-
-#ar-video {
-  display: none;
+.hidden-videos {
+  position: fixed;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* Minimal translucent status pill at top */
 .status-pill {
   position: fixed;
-  top: 16px;
+  top: max(16px, env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
   z-index: 20;
@@ -84,8 +82,8 @@ body {
 /* Minimal corner floating buttons */
 .floating-controls {
   position: fixed;
-  bottom: 20px;
-  right: 20px;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  right: max(20px, env(safe-area-inset-right));
   z-index: 20;
   display: flex;
   gap: 10px;

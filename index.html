@@ -2,7 +2,7 @@
 <html lang="id">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>AR Architectural Photo Player</title>
   <link rel="stylesheet" href="styles.css" />
   <script type="importmap">
@@ -19,17 +19,8 @@
   <!-- Full-Screen Camera AR Container -->
   <div id="ar-container"></div>
 
-  <!-- Hidden Video Element used as AR Texture -->
-  <video
-    id="ar-video"
-    src="./assets/video.mp4"
-    loop
-    muted
-    playsinline
-    webkit-playsinline
-    preload="auto"
-    crossorigin="anonymous"
-  ></video>
+  <!-- Container for dynamic AR video elements -->
+  <div id="video-pool" class="hidden-videos"></div>
 
   <!-- Minimal Floating Status Pill -->
   <div id="status-pill" class="status-pill">
