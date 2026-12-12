@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PortofolioAR — Editor Target & Hasil AR</title>
+  <title>PortofolioAR — Pro Editor Target &amp; Posisi AR</title>
   <link rel="stylesheet" href="./editor.css" />
   <script type="importmap">
     {
@@ -19,8 +19,8 @@
   <div class="editor-shell">
     <header class="topbar">
       <div class="topbar-title">
-        <h1>PortofolioAR <span class="tag">Editor</span></h1>
-        <p>Atur foto yang disorot kamera dan hasil AR (Video, Gambar, atau Model 3D)</p>
+        <h1>PortofolioAR <span class="tag">Pro Editor</span></h1>
+        <p>Atur foto target, mode tunggal / advance (multi-hasil dalam 1 area), dan posisi 3D/Video/Gambar secara presisi</p>
       </div>
       <div class="topbar-actions">
         <button id="btn-reset" class="btn btn-ghost" title="Kembalikan ke target bawaan">↺ Reset Default</button>
@@ -39,101 +39,169 @@
       </div>
     </div>
 
-    <main class="grid-layout">
-      <!-- Form Tambah Target -->
-      <section class="card form-card">
-        <h2>+ Tambah Target AR Baru</h2>
+    <main class="workspace-grid">
+      <!-- KOLOM KIRI: Builder Target & Transform Posisi -->
+      <section class="card builder-card">
+        <div class="section-head">
+          <h2 id="builder-heading">+ Buat Target AR</h2>
+          <button id="btn-cancel-edit" class="btn btn-ghost btn-xs hidden">Batal Edit</button>
+        </div>
 
         <div class="field">
-          <label for="input-title">Judul / Nama (Opsional)</label>
-          <input id="input-title" type="text" placeholder="Contoh: Denah Lantai 1" />
+          <label for="input-title">Judul Target</label>
+          <input id="input-title" type="text" placeholder="Contoh: Denah Villa Beton" />
         </div>
 
         <div class="field">
           <label>1. Foto yang Disorot Kamera (Semua Format Gambar)</label>
-          <label class="dropzone" for="input-target-image">
+          <label class="dropzone small-drop" for="input-target-image">
             <input id="input-target-image" type="file" accept="image/*" hidden />
             <img id="preview-target" class="preview-img hidden" alt="Preview Target" />
             <div id="placeholder-target" class="drop-placeholder">
               <span class="icon">🖼️</span>
-              <span>Pilih foto target (JPG, PNG, WebP, SVG, GIF, AVIF, dll)</span>
+              <span>Pilih foto target (JPG, PNG, WebP, SVG, GIF, AVIF)</span>
             </div>
           </label>
         </div>
 
         <div class="field">
-          <label>2. Tipe Hasil AR Saat Foto Disorot</label>
-          <div class="type-tabs" id="type-tabs">
-            <button type="button" class="tab-btn active" data-type="video">🎬 Video</button>
-            <button type="button" class="tab-btn" data-type="image">🖼️ Gambar</button>
-            <button type="button" class="tab-btn" data-type="3d">🧊 Model 3D</button>
+          <label>2. Mode Area Target</label>
+          <div class="mode-tabs" id="mode-tabs">
+            <button type="button" class="mode-btn active" data-mode="simple">
+              🎯 Mode Tunggal (1 Hasil)
+            </button>
+            <button type="button" class="mode-btn" data-mode="advance">
+              🧩 Mode Advance (Banyak Hasil di 1 Area)
+            </button>
           </div>
         </div>
 
-        <div class="field">
-          <label id="result-file-label">3. File Video Hasil AR (Semua Format Video)</label>
-          <label class="dropzone" for="input-result-file">
-            <input
-              id="input-result-file"
-              type="file"
-              accept="video/*,.mp4,.webm,.mov,.m4v,.ogv,.ogg,.mkv,.avi"
-              hidden
-            />
-            <video id="preview-result-video" class="preview-media hidden" muted loop playsinline></video>
-            <img id="preview-result-image" class="preview-img hidden" alt="Preview Hasil" />
-            <div id="preview-result-3d" class="preview-3d hidden"></div>
-            <div id="placeholder-result" class="drop-placeholder">
-              <span class="icon">📁</span>
-              <span id="placeholder-result-text">Pilih file video (MP4, WebM, MOV, OGG, MKV, dll)</span>
-            </div>
-          </label>
+        <!-- Sub-daftar layer khusus Mode Advance -->
+        <div id="advance-layers-box" class="advance-box hidden">
+          <div class="advance-header">
+            <span>Layer Hasil pada Area Ini (<span id="layer-count">0</span>)</span>
+            <button type="button" id="btn-new-layer" class="btn btn-ghost btn-xs">+ Layer Baru</button>
+          </div>
+          <div id="layer-chips" class="layer-chips"></div>
         </div>
 
-        <!-- Opsi Khusus Model 3D -->
-        <div id="options-3d" class="options-3d hidden">
-          <div class="field-row">
-            <div class="field">
-              <label for="input-scale">Skala 3D (<span id="scale-val">1.0</span>x)</label>
-              <input id="input-scale" type="range" min="0.2" max="2.5" step="0.1" value="1.0" />
-            </div>
-            <div class="field checkbox-field">
-              <label>
-                <input id="input-autorotate" type="checkbox" checked />
-                Putar Otomatis (Auto-Rotate)
-              </label>
+        <!-- Editor Item Hasil (Berlaku untuk Tunggal maupun Layer terpilih di Advance) -->
+        <div class="overlay-editor">
+          <div class="field">
+            <label>3. Tipe Hasil AR</label>
+            <div class="type-tabs" id="type-tabs">
+              <button type="button" class="tab-btn active" data-type="video">🎬 Video</button>
+              <button type="button" class="tab-btn" data-type="image">🖼️ Gambar</button>
+              <button type="button" class="tab-btn" data-type="3d">🧊 Model 3D</button>
             </div>
           </div>
-          <div class="field-row-3">
-            <div class="field">
-              <label for="input-rotx">Rotasi X (°)</label>
-              <input id="input-rotx" type="number" value="90" step="15" />
+
+          <div class="field">
+            <label id="result-file-label">4. File Hasil (Video / Gambar / 3D)</label>
+            <label class="dropzone small-drop" for="input-result-file">
+              <input
+                id="input-result-file"
+                type="file"
+                accept="video/*,.mp4,.webm,.mov,.m4v,.ogv,.ogg,.mkv,.avi"
+                hidden
+              />
+              <video id="preview-result-video" class="preview-media hidden" muted loop playsinline></video>
+              <img id="preview-result-image" class="preview-img hidden" alt="Preview Hasil" />
+              <div id="preview-result-3d-badge" class="badge-3d-file hidden"></div>
+              <div id="placeholder-result" class="drop-placeholder">
+                <span class="icon">📁</span>
+                <span id="placeholder-result-text">Pilih file video (MP4, WebM, MOV, OGG, MKV)</span>
+              </div>
+            </label>
+          </div>
+
+          <!-- Pengaturan Posisi & Transformasi (Untuk 3D maupun Hasil Tunggal / Multi) -->
+          <div class="transform-box">
+            <div class="transform-header">
+              <span>5. Posisi &amp; Ukuran Munculnya Hasil</span>
+              <div class="preset-row" id="preset-row">
+                <button type="button" class="preset-btn" data-preset="center">Tengah</button>
+                <button type="button" class="preset-btn" data-preset="top">Atas</button>
+                <button type="button" class="preset-btn" data-preset="bottom">Bawah</button>
+                <button type="button" class="preset-btn" data-preset="left">Kiri</button>
+                <button type="button" class="preset-btn" data-preset="right">Kanan</button>
+                <button type="button" class="preset-btn" data-preset="float">Melayang</button>
+              </div>
             </div>
-            <div class="field">
-              <label for="input-roty">Rotasi Y (°)</label>
-              <input id="input-roty" type="number" value="0" step="15" />
+
+            <div class="sliders-grid">
+              <div class="slider-item">
+                <label>Posisi X (Kiri/Kanan): <strong id="val-posx">0.00</strong></label>
+                <input id="input-posx" type="range" min="-1.5" max="1.5" step="0.05" value="0" />
+              </div>
+              <div class="slider-item">
+                <label>Posisi Y (Atas/Bawah): <strong id="val-posy">0.00</strong></label>
+                <input id="input-posy" type="range" min="-1.5" max="1.5" step="0.05" value="0" />
+              </div>
+              <div class="slider-item">
+                <label>Posisi Z (Tinggi/Depan): <strong id="val-posz">0.02</strong></label>
+                <input id="input-posz" type="range" min="-0.3" max="1.5" step="0.02" value="0.02" />
+              </div>
+              <div class="slider-item">
+                <label>Skala / Ukuran: <strong id="val-scale">1.0</strong>x</label>
+                <input id="input-scale" type="range" min="0.2" max="2.5" step="0.05" value="1.0" />
+              </div>
             </div>
-            <div class="field">
-              <label for="input-rotz">Rotasi Z (°)</label>
-              <input id="input-rotz" type="number" value="0" step="15" />
+
+            <div class="rot-grid">
+              <div class="field">
+                <label for="input-rotx">Rotasi X (°)</label>
+                <input id="input-rotx" type="number" value="0" step="15" />
+              </div>
+              <div class="field">
+                <label for="input-roty">Rotasi Y (°)</label>
+                <input id="input-roty" type="number" value="0" step="15" />
+              </div>
+              <div class="field">
+                <label for="input-rotz">Rotasi Z (°)</label>
+                <input id="input-rotz" type="number" value="0" step="15" />
+              </div>
+              <div class="field checkbox-field" id="autorotate-wrap">
+                <label>
+                  <input id="input-autorotate" type="checkbox" checked />
+                  Auto-Rotate (3D)
+                </label>
+              </div>
             </div>
+
+            <button type="button" id="btn-apply-layer" class="btn btn-ghost full-width hidden">
+              ✓ Tambah / Update Layer ke Area Ini
+            </button>
           </div>
         </div>
 
         <button id="btn-add-target" class="btn btn-primary full-width">
-          + Tambahkan ke Daftar Target
+          + Tambahkan Target ke Daftar
         </button>
       </section>
 
-      <!-- Daftar Target Aktif -->
-      <section class="card list-card">
-        <div class="list-header">
-          <h2>Daftar Target AR (<span id="target-count">0</span>)</h2>
-          <span id="storage-badge" class="badge">Memuat...</span>
+      <!-- KOLOM KANAN: Live 3D Stage Preview & Daftar Target -->
+      <section class="right-column">
+        <!-- Live 3D Spatial Preview -->
+        <div class="card stage-card">
+          <div class="section-head">
+            <h2>Live 3D Stage Preview</h2>
+            <span class="stage-hint">Seret untuk putar sudut pandang • Scroll untuk zoom</span>
+          </div>
+          <div id="stage-canvas-wrap" class="stage-canvas-wrap"></div>
         </div>
-        <p class="list-hint">
-          Setelah menambah atau menghapus target, klik <strong>Simpan &amp; Kompilasi AR</strong> lalu buka <strong>Kamera AR</strong>.
-        </p>
-        <div id="target-list" class="target-list"></div>
+
+        <!-- Daftar Target: Foto yang Di-scan -> Hasil yang Ditampilkan -->
+        <div class="card list-card">
+          <div class="list-header">
+            <h2>Daftar Target AR (<span id="target-count">0</span>)</h2>
+            <span id="storage-badge" class="badge">Memuat...</span>
+          </div>
+          <p class="list-hint">
+            Menampilkan pasangan <strong>Foto yang Di-scan</strong> → <strong>Hasil yang Ditampilkan</strong>. Klik <strong>Edit</strong> untuk mengubah posisi atau menambah layer.
+          </p>
+          <div id="target-list" class="target-list"></div>
+        </div>
       </section>
     </main>
   </div>

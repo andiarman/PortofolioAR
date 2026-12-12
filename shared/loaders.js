@@ -39,7 +39,7 @@ export function loadAndNormalizeImage(src, maxDim = 1024) {
 
 /**
  * Load any Three.js 3D model (.glb, .gltf, .obj, .stl, .fbx),
- * normalize its scale & center so it sits cleanly on the AR photo plane.
+ * normalize its scale & center, and apply position/rotation/scale.
  */
 export async function load3DModel(url, fileName = '', options = {}) {
   const ext = (fileName || url).split('?')[0].split('.').pop().toLowerCase();
@@ -76,7 +76,7 @@ export async function load3DModel(url, fileName = '', options = {}) {
     throw new Error(`Format 3D "${ext}" belum didukung. Gunakan .glb, .gltf, .obj, .stl, atau .fbx.`);
   }
 
-  // Normalize bounding box to fit nicely over the photo (target width ~ 0.85)
+  // Normalize bounding box to unit size ~0.85
   const box = new THREE.Box3().setFromObject(object3D);
   const size = new THREE.Vector3();
   const center = new THREE.Vector3();
@@ -90,15 +90,21 @@ export async function load3DModel(url, fileName = '', options = {}) {
   const wrapper = new THREE.Group();
   object3D.position.sub(center);
   object3D.scale.setScalar(normScale);
-
-  // Lift slightly above photo plane so it doesn't clip through the image
   wrapper.add(object3D);
-  wrapper.position.z = (size.z * normScale) * 0.5 + 0.02;
 
-  // Apply user rotation (in degrees)
-  wrapper.rotation.x = THREE.MathUtils.degToRad(options.rotX ?? 90);
-  wrapper.rotation.y = THREE.MathUtils.degToRad(options.rotY ?? 0);
-  wrapper.rotation.z = THREE.MathUtils.degToRad(options.rotZ ?? 0);
+  // Position relative to target photo plane
+  wrapper.position.set(
+    options.posX ?? 0,
+    options.posY ?? 0,
+    options.posZ ?? (size.z * normScale * 0.5 + 0.02)
+  );
+
+  // Rotation in degrees
+  wrapper.rotation.set(
+    THREE.MathUtils.degToRad(options.rotX ?? 90),
+    THREE.MathUtils.degToRad(options.rotY ?? 0),
+    THREE.MathUtils.degToRad(options.rotZ ?? 0)
+  );
 
   let mixer = null;
   if (animations.length > 0) {

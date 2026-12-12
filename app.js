@@ -13,7 +13,7 @@ const btnEnableCam = document.getElementById('btn-enable-cam');
 let mindarThree = null;
 let isStarted = false;
 let isMuted = true;
-const targetEntries = [];
+const allOverlayEntries = [];
 
 /**
  * Load compiled Rust WebAssembly core (pkg/ar_core.wasm)
@@ -49,6 +49,53 @@ async function loadRustWasm() {
   };
 }
 
+function normalizeTargetRecord(item) {
+  if (Array.isArray(item.overlays)) {
+    return {
+      id: item.id,
+      aspect: item.targetAspect || 16 / 9,
+      targetUrl: item.targetBlob ? URL.createObjectURL(item.targetBlob) : item.image,
+      overlays: item.overlays.map((ov) => ({
+        type: ov.type || 'video',
+        resultUrl: ov.resultBlob ? URL.createObjectURL(ov.resultBlob) : ov.resultUrl,
+        resultFileName: ov.resultFileName || '',
+        posX: ov.posX ?? 0,
+        posY: ov.posY ?? 0,
+        posZ: ov.posZ ?? (ov.type === '3d' ? 0.25 : 0.02),
+        scale: ov.scale ?? 1,
+        rotX: ov.rotX ?? (ov.type === '3d' ? 90 : 0),
+        rotY: ov.rotY ?? 0,
+        rotZ: ov.rotZ ?? 0,
+        autoRotate: ov.autoRotate ?? true,
+      })),
+    };
+  }
+
+  // Legacy single-item record
+  return {
+    id: item.id,
+    aspect: item.targetAspect || item.aspect || null,
+    targetUrl: item.targetBlob ? URL.createObjectURL(item.targetBlob) : item.image,
+    overlays: [
+      {
+        type: item.type || 'video',
+        resultUrl: item.resultBlob
+          ? URL.createObjectURL(item.resultBlob)
+          : item.video || item.result,
+        resultFileName: item.resultFileName || item.video || item.result || '',
+        posX: 0,
+        posY: 0,
+        posZ: item.type === '3d' ? 0.25 : 0.02,
+        scale: item.modelScale ?? 1,
+        rotX: item.modelRotX ?? (item.type === '3d' ? 90 : 0),
+        rotY: item.modelRotY ?? 0,
+        rotZ: item.modelRotZ ?? 0,
+        autoRotate: item.autoRotate ?? true,
+      },
+    ],
+  };
+}
+
 /**
  * Load targets either from IndexedDB (saved via /editor) or default ./assets/targets.json
  */
@@ -56,19 +103,7 @@ async function loadAppTargets() {
   const customTargets = await getAllCustomTargets();
   if (customTargets.length > 0) {
     const compiledMind = await getCompiledMind();
-    const targets = customTargets.map((item) => ({
-      id: item.id,
-      type: item.type || 'video',
-      aspect: item.targetAspect || 16 / 9,
-      targetUrl: item.targetBlob ? URL.createObjectURL(item.targetBlob) : null,
-      resultUrl: item.resultBlob ? URL.createObjectURL(item.resultBlob) : null,
-      resultFileName: item.resultFileName || '',
-      modelScale: item.modelScale ?? 1,
-      modelRotX: item.modelRotX ?? 90,
-      modelRotY: item.modelRotY ?? 0,
-      modelRotZ: item.modelRotZ ?? 0,
-      autoRotate: item.autoRotate ?? true,
-    }));
+    const targets = customTargets.map(normalizeTargetRecord);
 
     if (compiledMind) {
       const mindBlob = new Blob([compiledMind], { type: 'application/octet-stream' });
@@ -78,29 +113,14 @@ async function loadAppTargets() {
       };
     }
 
-    // Fallback compile if compiledMind missing
     const targetSrc = await compileRuntimeTargets(targets);
     return { targets, targetSrc };
   }
 
-  // Default static targets from assets/targets.json
   const res = await fetch('./assets/targets.json', { cache: 'no-store' });
   if (!res.ok) throw new Error('Gagal memuat assets/targets.json');
   const list = await res.json();
-
-  const targets = list.map((d) => ({
-    id: d.id,
-    type: d.type || 'video',
-    aspect: d.aspect || null,
-    targetUrl: d.image,
-    resultUrl: d.video || d.result,
-    resultFileName: d.video || d.result || '',
-    modelScale: d.modelScale ?? 1,
-    modelRotX: d.modelRotX ?? 90,
-    modelRotY: d.modelRotY ?? 0,
-    modelRotZ: d.modelRotZ ?? 0,
-    autoRotate: d.autoRotate ?? true,
-  }));
+  const targets = list.map(normalizeTargetRecord);
 
   if (targets.length === 1) {
     try {
@@ -112,9 +132,7 @@ async function loadAppTargets() {
         }
         return { targets, targetSrc: './assets/targets.mind' };
       }
-    } catch (_) {
-      // Fallback
-    }
+    } catch (_) {}
   }
 
   const targetSrc = await compileRuntimeTargets(targets);
@@ -153,51 +171,38 @@ function createVideoElement(src) {
   return video;
 }
 
-async function attachTargetContent(anchor, target, wasm) {
-  const planeAspect = target.aspect || 16 / 9;
-  const planeHeight = 1 / planeAspect;
-
-  if (target.type === '3d') {
-    const { group, mixer } = await load3DModel(target.resultUrl, target.resultFileName, {
-      scale: target.modelScale,
-      rotX: target.modelRotX,
-      rotY: target.modelRotY,
-      rotZ: target.modelRotZ,
+async function createOverlayEntry(anchor, ov, baseAspect, wasm) {
+  if (ov.type === '3d') {
+    const { group, mixer } = await load3DModel(ov.resultUrl, ov.resultFileName, {
+      scale: ov.scale,
+      posX: ov.posX,
+      posY: ov.posY,
+      posZ: ov.posZ,
+      rotX: ov.rotX,
+      rotY: ov.rotY,
+      rotZ: ov.rotZ,
     });
     group.visible = false;
     anchor.group.add(group);
 
-    const entry = {
+    return {
       type: '3d',
       group,
       mixer,
-      autoRotate: target.autoRotate,
+      autoRotate: ov.autoRotate,
       visible: false,
     };
-    targetEntries.push(entry);
-
-    anchor.onTargetFound = () => {
-      entry.visible = true;
-      group.visible = true;
-    };
-    anchor.onTargetLost = () => {
-      entry.visible = false;
-      group.visible = false;
-    };
-    return;
   }
 
-  if (target.type === 'image') {
-    const norm = await loadAndNormalizeImage(target.resultUrl, 2048);
+  if (ov.type === 'image') {
+    const norm = await loadAndNormalizeImage(ov.resultUrl, 2048);
     const texture = new THREE.Texture(norm.image);
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.needsUpdate = true;
 
-    const [rx, ry, ox, oy] = wasm.computeUvCrop(norm.width, norm.height, planeAspect);
-    texture.repeat.set(rx, ry);
-    texture.offset.set(ox, oy);
-
-    const geometry = new THREE.PlaneGeometry(1, planeHeight);
+    const w = ov.scale ?? 1;
+    const h = w / norm.aspect;
+    const geometry = new THREE.PlaneGeometry(w, h);
     const material = new THREE.MeshBasicMaterial({
       map: texture,
       toneMapped: false,
@@ -205,22 +210,24 @@ async function attachTargetContent(anchor, target, wasm) {
       opacity: 0,
       side: THREE.DoubleSide,
     });
-    anchor.group.add(new THREE.Mesh(geometry, material));
 
-    const entry = { type: 'image', material, visible: false };
-    targetEntries.push(entry);
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(ov.posX, ov.posY, ov.posZ);
+    mesh.rotation.set(
+      THREE.MathUtils.degToRad(ov.rotX),
+      THREE.MathUtils.degToRad(ov.rotY),
+      THREE.MathUtils.degToRad(ov.rotZ)
+    );
+    anchor.group.add(mesh);
 
-    anchor.onTargetFound = () => {
-      entry.visible = true;
-    };
-    anchor.onTargetLost = () => {
-      entry.visible = false;
-    };
-    return;
+    return { type: 'image', material, visible: false };
   }
 
-  // Default: 'video' (supports all browser-playable video formats)
-  const videoEl = createVideoElement(target.resultUrl);
+  // Video overlay
+  const planeAspect = baseAspect || 16 / 9;
+  const w = ov.scale ?? 1;
+  const h = w / planeAspect;
+  const videoEl = createVideoElement(ov.resultUrl);
   const texture = new THREE.VideoTexture(videoEl);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.minFilter = THREE.LinearFilter;
@@ -236,7 +243,7 @@ async function attachTargetContent(anchor, target, wasm) {
     texture.offset.set(ox, oy);
   });
 
-  const geometry = new THREE.PlaneGeometry(1, planeHeight);
+  const geometry = new THREE.PlaneGeometry(w, h);
   const material = new THREE.MeshBasicMaterial({
     map: texture,
     toneMapped: false,
@@ -245,27 +252,52 @@ async function attachTargetContent(anchor, target, wasm) {
     side: THREE.DoubleSide,
   });
 
-  anchor.group.add(new THREE.Mesh(geometry, material));
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.set(ov.posX, ov.posY, ov.posZ);
+  mesh.rotation.set(
+    THREE.MathUtils.degToRad(ov.rotX),
+    THREE.MathUtils.degToRad(ov.rotY),
+    THREE.MathUtils.degToRad(ov.rotZ)
+  );
+  anchor.group.add(mesh);
 
-  const entry = {
+  return {
     type: 'video',
     videoEl,
     texture,
     material,
     visible: false,
   };
-  targetEntries.push(entry);
+}
+
+async function attachTarget(anchor, target, wasm) {
+  const entries = await Promise.all(
+    target.overlays.map((ov) => createOverlayEntry(anchor, ov, target.aspect, wasm))
+  );
+  allOverlayEntries.push(...entries);
 
   anchor.onTargetFound = () => {
-    entry.visible = true;
-    videoEl.play().catch((err) => {
-      console.warn('Autoplay video tertahan:', err);
-    });
+    for (const entry of entries) {
+      entry.visible = true;
+      if (entry.type === '3d') {
+        entry.group.visible = true;
+      } else if (entry.type === 'video') {
+        entry.videoEl.play().catch((err) => {
+          console.warn('Autoplay video tertahan:', err);
+        });
+      }
+    }
   };
 
   anchor.onTargetLost = () => {
-    entry.visible = false;
-    videoEl.pause();
+    for (const entry of entries) {
+      entry.visible = false;
+      if (entry.type === '3d') {
+        entry.group.visible = false;
+      } else if (entry.type === 'video') {
+        entry.videoEl.pause();
+      }
+    }
   };
 }
 
@@ -291,7 +323,6 @@ async function startAR() {
 
     const { renderer, scene, camera } = mindarThree;
 
-    // Lighting for 3D models
     scene.add(new THREE.AmbientLight(0xffffff, 1.1));
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.4);
     dirLight.position.set(1.5, 3, 2.5);
@@ -300,7 +331,7 @@ async function startAR() {
     await Promise.all(
       targets.map((target, index) => {
         const anchor = mindarThree.addAnchor(index);
-        return attachTargetContent(anchor, target, wasm);
+        return attachTarget(anchor, target, wasm);
       })
     );
 
@@ -313,7 +344,7 @@ async function startAR() {
       const dt = (now - lastTime) * 0.001;
       lastTime = now;
 
-      for (const entry of targetEntries) {
+      for (const entry of allOverlayEntries) {
         if (entry.type === '3d') {
           if (entry.visible) {
             if (entry.mixer) entry.mixer.update(dt);
@@ -342,18 +373,16 @@ async function startAR() {
   }
 }
 
-// Mute / Unmute all AR videos
 btnMute.addEventListener('click', () => {
   isMuted = !isMuted;
   btnMute.textContent = isMuted ? '🔇' : '🔊';
-  for (const entry of targetEntries) {
+  for (const entry of allOverlayEntries) {
     if (entry.videoEl) {
       entry.videoEl.muted = isMuted;
     }
   }
 });
 
-// Flip Camera (Front / Rear)
 btnFlip.addEventListener('click', () => {
   if (!mindarThree || !isStarted) return;
   try {
